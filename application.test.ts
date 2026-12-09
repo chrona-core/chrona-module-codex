@@ -1,0 +1,216 @@
+import { expect, test } from "bun:test";
+import { createHash, randomUUID } from "node:crypto";
+import { access, cp, mkdir, mkdtemp, readFile, realpath, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { agentProviderRegisterInput, runtimeEventSchema } from "@chrona/contracts/steward";
+import { buildProcessHelper } from "../Chrona/packages/process/scripts/build-helper";
+import { createApplication } from "./application";
+import { endpoints } from "./schema";
+import { buildModule } from "./build";
+import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
+import { testDb } from "../Chrona/packages/kernel/src/__testing__/test-db";
+import { listAgentProviders, callProviderEndpoint, selectAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
+import { resolveExternalRelease } from "../Chrona/packages/kernel/src/modules/module-release";
+import { snapshotModuleMaterial, storeVersionMaterial } from "../Chrona/packages/kernel/src/modules/module-artifacts";
+import { moduleSupervisor } from "../Chrona/packages/kernel/src/modules/module-supervisor";
+import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
+import { registerLocalRuntime, startLocalProvider } from "../Chrona/packages/kernel/src/execution/local-runtime";
+import { createProviderChannel } from "../Chrona/packages/kernel/src/agent/provider-channel";
+import type { Prisma } from "@chrona/db";
+import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
+import "../Chrona/packages/kernel/src/modules/module-effects";
+
+const threadId = "00000000-0000-4000-8000-000000000001";
+const fixture = `#!${process.execPath}
+import { createInterface } from 'node:readline';
+import { appendFileSync, existsSync } from 'node:fs';
+if (process.env.CHRONA_IPC_TOKEN || process.argv[2] !== 'app-server') process.exit(9);
+const threadId = ${JSON.stringify(threadId)}, turnId = 'turn', itemId = 'item';
+let resumed = false;
+const send = data => console.log(JSON.stringify(data));
+const notify = (method, params) => send({ method, params: { threadId, ...params } });
+const reply = (id, result) => send({ id, result });
+for await (const line of createInterface({ input: process.stdin })) {
+  const { method, params, id } = JSON.parse(line);
+  if (method === 'initialize') reply(id, {});
+  else if (method === 'account/read') reply(id, { requiresOpenaiAuth: true, account: existsSync('logged-in') ? { type: 'fixture-account' } : null });
+  else if (method === 'model/list') reply(id, { nextCursor: null, data: [{ model: 'fixture', displayName: 'Fixture', isDefault: true,
+    hidden: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }] });
+  else if (method === 'thread/start' || method === 'thread/resume') {
+    if (params.cwd !== process.cwd() || params.sandbox !== 'read-only' || params.approvalPolicy !== 'never' || params.model !== 'fixture') process.exit(10);
+    resumed = method === 'thread/resume';
+    if (resumed && params.threadId !== threadId) process.exit(11);
+    reply(id, { thread: { id: threadId } });
+  } else if (method === 'turn/start') {
+    if (params.effort !== 'low') process.exit(12);
+    const turn = { id: turnId, status: 'inProgress' };
+    appendFileSync('codex-turn-pids', JSON.stringify({ pid: process.pid, guardian: process.ppid }) + '\\n');
+    notify('turn/started', { turn });
+    notify('item/agentMessage/delta', { turnId, itemId, delta: resumed ? 'Resumed' : 'Started' });
+    reply(id, { turn });
+  } else if (method === 'turn/steer') {
+    if (params.expectedTurnId !== turnId) process.exit(13);
+    reply(id, { turnId });
+    notify('item/completed', { turnId, item: { type: 'agentMessage', id: itemId, text: params.input[0].text } });
+    notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
+  } else if (method === 'turn/interrupt') {
+    if (params.turnId !== turnId) process.exit(14);
+    reply(id, {});
+    notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+  }
+}
+`;
+
+function testGuardian(root: string) {
+  const prebuilt = join(import.meta.dir, `../Chrona/packages/process/bin/${process.platform}-${process.arch}/chrona-process-guardian`);
+  return access(prebuilt).then(() => prebuilt, () => buildProcessHelper(join(root, "guardian")));
+}
+
+async function observe<T>(read: () => Promise<T>, ready: (value: T) => boolean) {
+  const end = Date.now() + 5000;
+  do {
+    const value = await read();
+    if (ready(value)) return value;
+    await Bun.sleep(20);
+  } while (Date.now() < end);
+  throw new Error("Codex state did not become observable");
+}
+
+test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] local Codex reports authentication, persists history, and confirms an interrupted turn", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-local-")));
+  cleanup.defer(() => rm(root, { recursive: true, force: true }));
+  const data = join(root, "data"), command = join(root, "codex"), sessionDir = join(root, "session");
+  const helperPath = await testGuardian(root);
+  await writeFile(command, fixture, { mode: 0o700 });
+  const registered: string[] = [], events: unknown[] = [];
+  const open = (options = { command, helperPath, home: root }) => createApplication(data, async (target, args) => {
+    if (target === "agent.register") registered.push(agentProviderRegisterInput.parse(args).id);
+    else if (target === "runtime-callback.event") events.push(runtimeEventSchema.parse(args.event));
+    else throw new Error(`Unexpected call ${target}`);
+    return {};
+  }, options);
+  let app = await open({ command: "", helperPath, home: root });
+  expect(await app.handle("health", {})).toMatchObject({ available: false, error: expect.stringContaining("CLI") });
+  await app.stop();
+  app = await open();
+  cleanup.defer(() => app.stop());
+  await app.activate();
+  expect(registered).toEqual(["codex"]);
+  expect(await app.handle("health", {})).toMatchObject({ available: false, error: expect.stringContaining("codex login") });
+  await writeFile(join(data, "workspaces", "logged-in"), "");
+  expect(endpoints.settings.output.parse(await app.handle("settings", {}))).toMatchObject({ banners: [{ tone: "success" }] });
+  expect(await app.handle("inspect", { query: "environment", version: 1 })).toMatchObject({ data: { locality: "local", hostId: "local" } });
+  expect(await app.handle("inspect", { query: "models", version: 1 })).toMatchObject({ data: { defaultModel: "fixture" } });
+  const start = async (sessionId: string | null, dir = sessionDir, deadline: string | null = null) => {
+    const operationId = randomUUID();
+    const request = { operationId, runId: operationId, callbacks: randomUUID(), cwd: root, sessionDir: dir, sessionId, lane: "foreground", resources: "configured",
+      deadline, model: "fixture", providerOptions: { thinking: "low" }, prompt: "Start fixture", systemPrompt: "" };
+    expect(await app.handle("start", request)).toEqual({ operationId });
+    expect(await app.handle("start", request)).toEqual({ operationId });
+    await expect(app.handle("start", { ...request, prompt: "different" })).rejects.toThrow("digest changed");
+    return operationId;
+  };
+  const transcript = (runId: string, limit = 1) => app.handle("transcript", { sessionDir, runId, limit }) as Promise<{ text: string; partial?: true }[]>;
+  const status = async (operationId: string) => endpoints.status.output.parse(await app.handle("status", { operationId }));
+  const settled = (id: string) => observe(() => status(id), state => state.outcome !== null);
+  const lastTurn = async () => JSON.parse((await readFile(join(root, "codex-turn-pids"), "utf8")).trim().split("\n").at(-1)!) as { pid: number; guardian: number };
+  const first = await start(null);
+  expect(await observe(() => transcript(first), items => !!items[0]?.partial)).toMatchObject([{ text: "Started", partial: true }]);
+  const firstProcess = await lastTurn();
+  expect(await app.handle("inject", { operationId: first, message: "Finished" })).toEqual({ accepted: true });
+  expect((await settled(first)).outcome).toEqual({ outcome: "finished", sessionId: threadId, error: null });
+  expect(() => process.kill(firstProcess.pid, 0)).toThrow();
+  expect(events).toContainEqual(expect.objectContaining({ kind: "settled", operationId: first }));
+  expect(await app.handle("release", { operationId: first })).toEqual({ released: true });
+
+  await app.stop();
+  app = await open();
+  expect(await app.handle("transcript", { sessionDir, limit: 10, page: true })).toMatchObject({ items: [{ text: "Finished" }], nextCursor: null });
+  expect((await status(first)).outcome?.sessionId).toBe(threadId);
+  const second = await start(threadId);
+  expect(await observe(() => transcript(second), items => !!items[0]?.partial)).toMatchObject([{ text: "Resumed" }]);
+  const secondProcess = await lastTurn();
+  expect(await app.handle("abort", { operationId: second })).toEqual({ requested: true });
+  expect((await settled(second)).outcome).toEqual({ outcome: "failed", sessionId: threadId, error: "Codex turn interrupted" });
+  expect(() => process.kill(secondProcess.pid, 0)).toThrow();
+
+  const other = join(root, "unrelated");
+  await mkdir(other);
+  expect((await settled(await start(threadId, other))).outcome).toMatchObject({ outcome: "unavailable", sessionId: null });
+  const timed = await start(threadId, sessionDir, new Date(Date.now() + 750).toISOString());
+  expect((await settled(timed)).outcome).toMatchObject({ outcome: "timed_out" });
+
+  const unknown = await start(threadId);
+  await observe(() => transcript(unknown), items => !!items[0]?.partial);
+  const lost = await lastTurn();
+  process.kill(lost.guardian, "SIGKILL");
+  try {
+    await expect(app.handle("abort", { operationId: unknown })).rejects.toThrow(/stop (unknown|is unconfirmed)/);
+    expect((await status(unknown)).outcome).toBeNull();
+  } finally {
+    try { process.kill(lost.pid, "SIGKILL"); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+  }
+  await app.stop();
+  app = await open();
+  expect((await status(unknown)).outcome).toBeNull();
+  await expect(app.handle("release", { operationId: unknown })).rejects.toMatchObject({ code: "conflict" });
+  if (process.platform === "darwin") expect(await readdir(join(data, "receipts"))).toEqual([]);
+}, 20_000);
+
+test.skipIf(process.platform === "win32")("[CODEX-001] built module registers through the Chrona host and responds to Agent discovery", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-host-")));
+  cleanup.defer(() => rm(root, { recursive: true, force: true }));
+  const dataDir = join(root, "data"), resources = join(root, "releases"), material = join(resources, "codex");
+  const helper = await testGuardian(root);
+  const command = join(root, "codex");
+  await writeFile(command, fixture.replace("existsSync('logged-in')", "true"), { mode: 0o700 });
+  await mkdir(dataDir);
+  await buildModule(material);
+  const db = testDb({ injectedAgent: false });
+  const database = (await db.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list")).find(item => item.name === "main")!.file;
+  cleanup.defer(async () => { await db.$disconnect(); await rm(dirname(database), { recursive: true, force: true }); });
+  const workspace = await db.workspace.create({ data: { name: "Codex test" } });
+  const sdk = resolve(import.meta.dir, "../Chrona/packages/app-sdk");
+  const sandbox = createScriptSandbox({ dataDir, moduleSdk: sdk, processHelper: helper });
+  const ports: StewardPorts = { db, dataDir, publicUrl: null, now: () => new Date(), moduleExternalResources: resources,
+    moduleSdk: sdk, sandbox: { ...sandbox.health, ...sandbox } };
+  registerSystemModules();
+  registerLocalRuntime();
+  const release = await resolveExternalRelease(ports, "codex");
+  const platformDir = join(dataDir, "platform");
+  await storeVersionMaterial(platformDir, await snapshotModuleMaterial(resources, "codex", { verifyTree: true }));
+  await cp(material, join(platformDir, "store", release.hash), { recursive: true });
+  const module = await db.module.create({ data: { workspaceId: workspace.id, name: "codex", status: "active", activeHash: release.hash } });
+  await db.moduleVersion.create({ data: { moduleId: module.id, hash: release.hash, source: "external", manifest: release.manifest, status: "approved", intent: {}, report: {} } });
+  const applicationData = join(platformDir, "data", module.id);
+  await mkdir(applicationData, { recursive: true });
+  await writeFile(join(applicationData, "codex-command"), command);
+  const supervisor = moduleSupervisor(ports);
+  cleanup.defer(() => supervisor.stop());
+  await supervisor.start();
+  const catalog = await observe(() => listAgentProviders(ports, workspace.id, { id: "codex" }), result => result.items[0]?.available === true);
+  expect(catalog.items[0]).toMatchObject({ id: "codex", moduleId: module.id, available: true });
+  const binding = await selectAgentProvider(ports, workspace.id, "codex");
+  expect(await callProviderEndpoint(ports, workspace.id, binding, "inspect", { query: "models", version: 1, args: {} }))
+    .toMatchObject({ data: { defaultModel: "fixture" } });
+
+  const token = randomUUID(), deadline = new Date(Date.now() + 10_000), sessionDir = join(root, "sessions");
+  const run = await db.run.create({ data: { id: randomUUID(), workspaceId: workspace.id, lane: "foreground", trigger: "message",
+    status: "running", provider: "codex", tokenHash: createHash("sha256").update(token).digest("hex"), cwd: root, prompt: "Fixture",
+    deadlineAt: deadline, leaseUntil: deadline } });
+  await db.agentRunProvider.create({ data: { runId: run.id, providerId: binding.providerId, moduleId: binding.moduleId, hash: binding.hash,
+    revision: binding.revision, declaration: binding.declaration as Prisma.InputJsonValue, providerOptions: { thinking: "low" }, kind: "conversation" } });
+  const channel = createProviderChannel(ports, run);
+  cleanup.defer(() => channel.close());
+  const handle = await startLocalProvider(ports, workspace.id, { runId: run.id, token, cwd: root, sessionDir, sessionId: null,
+    lane: "foreground", prompt: "Fixture", systemPrompt: "", model: "fixture", resources: "configured", deadline, events: channel.events });
+  await observe(() => callProviderEndpoint<unknown[]>(ports, workspace.id, binding, "transcript", { runId: run.id, sessionDir, limit: 1 }), items => items.length > 0);
+  await handle.inject("Host reply");
+  expect(await handle.done).toMatchObject({ outcome: "finished", sessionId: threadId });
+  expect(await callProviderEndpoint(ports, workspace.id, binding, "transcript", { sessionDir, limit: 1, page: true }))
+    .toMatchObject({ items: [{ text: "Host reply" }] });
+}, 20_000);

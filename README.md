@@ -14,3 +14,5 @@ bun run typecheck
 bun run build
 bun test application.test.ts
 ```
+
+When preparing a Git release for Store, run `bun run build --release`. Commit the generated root material, including its manifest and checksums, with the source revision used for the build. Chrona verifies the packaged bundles at install time. Development checkouts of sibling repositories are needed only on the build machine.

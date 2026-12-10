@@ -26,7 +26,7 @@ export const endpoints = {
 } as const;
 
 export const registration = agentProviderRegisterInput.parse({ id: "codex", name: "Codex", protocolVersion: 1,
-  capabilities: { conversation: true, completion: false, native: false, images: false, interactions: false, resume: true, liveTranscript: true },
+  capabilities: { conversation: true, completion: false, native: false, images: true, interactions: false, resume: true, liveTranscript: true },
   endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", transcript: "transcript", inspect: "inspect" },
   inspections: ["models", "environment", "directories", "file", "preview"].map(query => ({ query, version: 1, scope: "provider" })),
   configuration: { tool: "settings" },

@@ -44,6 +44,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     reply(id, { thread: { id: threadId } });
   } else if (method === 'turn/start') {
     if (params.effort !== 'low') process.exit(12);
+    if (params.input[0].text === 'Start fixture' && (params.input[1]?.type !== 'image' || params.input[1].url !== 'data:image/png;base64,Zml4dHVyZQ==')) process.exit(16);
     const turn = { id: turnId, status: 'inProgress' };
     appendFileSync('codex-turn-pids', JSON.stringify({ pid: process.pid, guardian: process.ppid }) + '\\n');
     notify('turn/started', { turn });
@@ -52,7 +53,10 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'turn/steer') {
     if (params.expectedTurnId !== turnId) process.exit(13);
     reply(id, { turnId });
-    notify('item/completed', { turnId, item: { type: 'agentMessage', id: itemId, text: params.input[0].text } });
+    notify('item/completed', { turnId, item: { type: 'agentMessage', id: itemId, text: 'Before steer' } });
+    notify('item/completed', { turnId, item: { type: 'userMessage', id: 'steered', content: params.input } });
+    notify('item/completed', { turnId, item: { type: 'reasoning', id: 'summary', summary: ['Updated approach'] } });
+    notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'answer', text: params.input[0].text } });
     notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
   } else if (method === 'turn/interrupt') {
     if (params.turnId !== turnId) process.exit(14);
@@ -77,7 +81,7 @@ async function observe<T>(read: () => Promise<T>, ready: (value: T) => boolean) 
   throw new Error("Codex state did not become observable");
 }
 
-test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] local Codex reports authentication, persists history, and confirms an interrupted turn", async () => {
+test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [CODEX-005] local Codex reports authentication, persists history, and confirms an interrupted turn", async () => {
   await using cleanup = new AsyncDisposableStack();
   const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-local-")));
   cleanup.defer(() => rm(root, { recursive: true, force: true }));
@@ -106,7 +110,7 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] l
   const start = async (sessionId: string | null, dir = sessionDir, deadline: string | null = null) => {
     const operationId = randomUUID();
     const request = { operationId, runId: operationId, callbacks: randomUUID(), cwd: root, sessionDir: dir, sessionId, lane: "foreground", resources: "configured",
-      deadline, model: "fixture", providerOptions: { thinking: "low" }, prompt: "Start fixture", systemPrompt: "" };
+      deadline, model: "fixture", providerOptions: { thinking: "low" }, images: [{ mime: "image/png", base64: "Zml4dHVyZQ==" }], prompt: "Start fixture", systemPrompt: "" };
     expect(await app.handle("start", request)).toEqual({ operationId });
     expect(await app.handle("start", request)).toEqual({ operationId });
     await expect(app.handle("start", { ...request, prompt: "different" })).rejects.toThrow("digest changed");
@@ -127,7 +131,12 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] l
 
   await app.stop();
   app = await open();
-  expect(await app.handle("transcript", { sessionDir, limit: 10, page: true })).toMatchObject({ items: [{ text: "Finished" }], nextCursor: null });
+  expect(await app.handle("transcript", { sessionDir, limit: 10, page: true })).toMatchObject({ items: [
+    { kind: "text", text: "Before steer", messageId: "codex:item" },
+    { kind: "user", inputDigest: new Bun.CryptoHasher("sha256").update("Finished").digest("hex") },
+    { kind: "text", text: "Updated approach", thinking: true },
+    { kind: "text", text: "Finished", messageId: "codex:answer" },
+  ], nextCursor: null });
   expect((await status(first)).outcome?.sessionId).toBe(threadId);
   const second = await start(threadId);
   expect(await observe(() => transcript(second), items => !!items[0]?.partial)).toMatchObject([{ text: "Resumed" }]);
@@ -211,6 +220,6 @@ test.skipIf(process.platform === "win32")("[CODEX-001] built module registers th
   await observe(() => callProviderEndpoint<unknown[]>(ports, workspace.id, binding, "transcript", { runId: run.id, sessionDir, limit: 1 }), items => items.length > 0);
   await handle.inject("Host reply");
   expect(await handle.done).toMatchObject({ outcome: "finished", sessionId: threadId });
-  expect(await callProviderEndpoint(ports, workspace.id, binding, "transcript", { sessionDir, limit: 1, page: true }))
-    .toMatchObject({ items: [{ text: "Host reply" }] });
+  expect(await callProviderEndpoint(ports, workspace.id, binding, "transcript", { sessionDir, limit: 4, page: true }))
+    .toMatchObject({ items: [{ text: "Before steer" }, { kind: "user" }, { thinking: true }, { text: "Host reply" }] });
 }, 20_000);

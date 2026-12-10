@@ -27,7 +27,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
   const models = createModelCache<z.infer<typeof providerModelsV1>>();
   const previews = createPreviewBridge();
   const directories = await createDirectoryBrowser(home);
-  type Active = { session: Promise<AgentSession | undefined>; partial: string; sessionDir: string; done: Promise<void> };
+  type Active = { session: Promise<AgentSession | undefined>; partial: string; thinking?: true; sessionDir: string; done: Promise<void> };
   const active = new Map<string, Active>();
   let auth: { until: number; result: Promise<string | null> } | undefined;
   let closing = false;
@@ -74,7 +74,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
     active.set(id, entry);
     let sequence = 0;
     entry.session = Promise.resolve().then(async () => {
-      const error = request.images?.length || !options.success ? "Codex currently accepts text with model and thinking options only"
+      const error = !options.success ? "Invalid Codex model or thinking options"
         : model && options.data.model && model !== options.data.model ? "Codex model conflicts with the admitted model"
         : (await health()).error;
       if (error) {
@@ -83,8 +83,11 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
       }
       if (operations.status(id).outcome) return undefined;
       return driver.startSession({ operationId: id, contextKey: digestOf(sessionDir), cwd, sessionId, deadline, prompt, systemPrompt,
-        model: model ?? options.data?.model, providerOptions: options.success && options.data.thinking ? { thinking: options.data.thinking } : undefined, tools: [] }, event => {
-        if (event.kind === "live_partial") entry.partial = redact(event.text, [], 24_000);
+        images: request.images, model: model ?? options.data?.model, providerOptions: options.success && options.data.thinking ? { thinking: options.data.thinking } : undefined, tools: [] }, event => {
+        if (event.kind === "live_partial") {
+          entry.partial = redact(event.text, [], 24_000);
+          entry.thinking = event.thinking;
+        }
         if (event.kind === "transcript_item") {
           const store = openTranscriptStore(sessionDir, [], "codex-transcript.sqlite");
           try { store.append(id, ++sequence, event.item); } finally { store.close(); }
@@ -178,10 +181,10 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
           const store = openTranscriptStore(sessionDir, [], "codex-transcript.sqlite");
           try {
             if (page) return store.page(limit, cursor);
-            const entry = runId && active.get(runId);
+            const entry = runId ? active.get(runId) : undefined;
             const partial = entry && entry.sessionDir === sessionDir ? entry.partial : "";
             if (!partial) return store.tail(limit);
-            return [...(limit > 1 ? store.tail(limit - 1) : []), { id: runId, at: new Date().toISOString(), kind: "text", text: partial, partial: true }];
+            return [...(limit > 1 ? store.tail(limit - 1) : []), { id: runId, at: new Date().toISOString(), kind: "text", text: partial, partial: true, ...(entry?.thinking ? { thinking: true } : {}) }];
           } finally { store.close(); }
         }
         case "inspect": return inspect(raw);

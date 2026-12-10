@@ -16,7 +16,8 @@ import { snapshotModuleMaterial, storeVersionMaterial } from "../Chrona/packages
 import { moduleSupervisor } from "../Chrona/packages/kernel/src/modules/module-supervisor";
 import { registerSystemModules } from "../Chrona/packages/kernel/src/system/system-modules";
 import { registerLocalRuntime, startLocalProvider } from "../Chrona/packages/kernel/src/execution/local-runtime";
-import { createProviderChannel } from "../Chrona/packages/kernel/src/agent/provider-channel";
+import { createProviderChannel, createProviderControl } from "../Chrona/packages/kernel/src/agent/provider-channel";
+import { liveRuns } from "../Chrona/packages/kernel/src/execution/runs";
 import type { Prisma } from "@chrona/db";
 import type { StewardPorts } from "../Chrona/packages/kernel/src/ports";
 import "../Chrona/packages/kernel/src/modules/module-effects";
@@ -28,17 +29,32 @@ import { appendFileSync, existsSync } from 'node:fs';
 if (process.env.CHRONA_IPC_TOKEN || process.argv[2] !== 'app-server') process.exit(9);
 const threadId = ${JSON.stringify(threadId)}, turnId = 'turn', itemId = 'item';
 let resumed = false;
+let approval = 0;
+const permissions = { network: { enabled: true } };
+const approvals = [
+  ['item/commandExecution/requestApproval', { command: 'printf approved', cwd: process.cwd(), availableDecisions: ['accept', 'decline', 'cancel'] }, { decision: 'accept' }],
+  ['item/fileChange/requestApproval', {}, { decision: 'decline' }],
+  ['item/permissions/requestApproval', { cwd: process.cwd(), permissions }, { permissions, scope: 'turn' }],
+  ['item/tool/requestUserInput', { questions: [{ id: 'color', header: 'Choose a color', question: 'Which color?', options: [{ label: 'Blue', description: 'Use blue' }] }] }, { answers: { color: { answers: ['Blue'] } } }],
+  ['item/commandExecution/requestApproval', { command: 'printf cancelled' }, { decision: 'cancel' }],
+  ['item/tool/requestUserInput', { autoResolutionMs: 700, questions: [{ id: 'expire', header: 'Expiring input', question: 'Will time out' }] }, { answers: {} }],
+];
 const send = data => console.log(JSON.stringify(data));
 const notify = (method, params) => send({ method, params: { threadId, ...params } });
 const reply = (id, result) => send({ id, result });
+const requestApproval = () => {
+  const [method, params] = approvals[approval];
+  send({ id: 'approval-' + approval, method, params: { ...params, threadId, turnId, itemId: 'approval-item', startedAtMs: Date.now() } });
+};
+let interactive = false;
 for await (const line of createInterface({ input: process.stdin })) {
-  const { method, params, id } = JSON.parse(line);
-  if (method === 'initialize') reply(id, {});
+  const { method, params, id, result, error } = JSON.parse(line);
+  if (method === 'initialize') { interactive = params.capabilities?.experimentalApi === true; reply(id, {}); }
   else if (method === 'account/read') reply(id, { requiresOpenaiAuth: true, account: existsSync('logged-in') ? { type: 'fixture-account' } : null });
   else if (method === 'model/list') reply(id, { nextCursor: null, data: [{ model: 'fixture', displayName: 'Fixture', isDefault: true,
     hidden: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }] });
   else if (method === 'thread/start' || method === 'thread/resume') {
-    if (params.cwd !== process.cwd() || params.sandbox !== 'read-only' || params.approvalPolicy !== 'never' || params.model !== 'fixture') process.exit(10);
+    if (params.cwd !== process.cwd() || params.sandbox !== 'workspace-write' || params.approvalPolicy !== 'on-request' || params.approvalsReviewer !== 'user' || !interactive || params.model !== 'fixture') process.exit(10);
     resumed = method === 'thread/resume';
     if (resumed && params.threadId !== threadId) process.exit(11);
     reply(id, { thread: { id: threadId } });
@@ -50,9 +66,23 @@ for await (const line of createInterface({ input: process.stdin })) {
     notify('turn/started', { turn });
     notify('item/agentMessage/delta', { turnId, itemId, delta: resumed ? 'Resumed' : 'Started' });
     reply(id, { turn });
-  } else if (method === 'turn/steer') {
+    if (params.input[0].text === 'Approvals') requestApproval();
+  } else if (typeof id === 'string' && id.startsWith('approval-')) {
+    if (id !== 'approval-' + approval || JSON.stringify(result) !== JSON.stringify(approvals[approval][2])) process.exit(17);
+    approval++;
+    if (approval === 1) notify('item/started', { turnId, item: { id: 'approval-item', type: 'fileChange', changes: [{ path: 'notes.md', kind: { type: 'update' } }] } });
+    if (approval < approvals.length) requestApproval();
+    else {
+      send({ id: 'wrong-thread', method: 'item/commandExecution/requestApproval', params: { threadId: 'other', turnId } });
+      send({ id: 'withdrawn', method: 'item/commandExecution/requestApproval', params: { threadId, turnId, itemId: 'withdrawn', command: 'printf withdrawn' } });
+    }
+  } else if (id === 'wrong-thread') {
+    if (error?.code !== -32601) process.exit(18);
+  } else if (id === 'withdrawn') process.exit(19);
+  else if (method === 'turn/steer') {
     if (params.expectedTurnId !== turnId) process.exit(13);
     reply(id, { turnId });
+    if (params.input[0].text === 'Host reply' && approval === approvals.length) notify('serverRequest/resolved', { requestId: 'withdrawn' });
     notify('item/completed', { turnId, item: { type: 'agentMessage', id: itemId, text: 'Before steer' } });
     notify('item/completed', { turnId, item: { type: 'userMessage', id: 'steered', content: params.input } });
     notify('item/completed', { turnId, item: { type: 'reasoning', id: 'summary', summary: ['Updated approach'] } });
@@ -169,7 +199,7 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   if (process.platform === "darwin") expect(await readdir(join(data, "receipts"))).toEqual([]);
 }, 20_000);
 
-test.skipIf(process.platform === "win32")("[CODEX-001] built module registers through the Chrona host and responds to Agent discovery", async () => {
+test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-007] built module relays approval decisions and input through the Chrona host", async () => {
   await using cleanup = new AsyncDisposableStack();
   const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-host-")));
   cleanup.defer(() => rm(root, { recursive: true, force: true }));
@@ -216,9 +246,29 @@ test.skipIf(process.platform === "win32")("[CODEX-001] built module registers th
   const channel = createProviderChannel(ports, run);
   cleanup.defer(() => channel.close());
   const handle = await startLocalProvider(ports, workspace.id, { runId: run.id, token, cwd: root, sessionDir, sessionId: null,
-    lane: "foreground", prompt: "Fixture", systemPrompt: "", model: "fixture", resources: "configured", deadline, events: channel.events });
-  await observe(() => callProviderEndpoint<unknown[]>(ports, workspace.id, binding, "transcript", { runId: run.id, sessionDir, limit: 1 }), items => items.length > 0);
+    lane: "foreground", prompt: "Approvals", systemPrompt: "", model: "fixture", resources: "configured", deadline, events: channel.events });
+  liveRuns.set(run.id, handle);
+  cleanup.defer(() => { liveRuns.delete(run.id); });
+  const control = createProviderControl(ports, workspace.id);
+  const interactions = async () => (await control.list(undefined, [run.id]))[0]?.interactions ?? [];
+  const pending = (title: string) => observe(async () => (await interactions()).find(item => item.status === "pending" && item.question.title === title), Boolean);
+  for (const [title, context, value] of [
+    ["Codex command approval", "printf approved", 0], ["Codex file change approval", "notes.md", 1],
+    ["Codex additional permissions", '"enabled":true', true], ["Choose a color", "Which color?", 0],
+    ["Codex command approval", "printf cancelled", null],
+  ] as const) {
+    const request = (await pending(title))!;
+    expect(request.question.message).toContain(context);
+    expect(await control.answer(request.id, value === null ? { decision: "cancel" } : { decision: "submit", value })).toEqual({ ok: true });
+  }
+  const expiring = (await pending("Expiring input"))!;
+  await observe(async () => (await interactions()).find(item => item.id === expiring.id)?.status, status => status === "expired");
+  await expect(control.answer(expiring.id, { decision: "submit", value: "Late" })).rejects.toMatchObject({ code: "conflict" });
+  const withdrawn = (await pending("Codex command approval"))!;
+  expect(withdrawn.question.message).toContain("printf withdrawn");
   await handle.inject("Host reply");
+  await observe(async () => (await interactions()).find(item => item.id === withdrawn.id)?.status, status => status === "interrupted");
+  await expect(control.answer(withdrawn.id, { decision: "submit", value: 0 })).rejects.toMatchObject({ code: "conflict" });
   expect(await handle.done).toMatchObject({ outcome: "finished", sessionId: threadId });
   expect(await callProviderEndpoint(ports, workspace.id, binding, "transcript", { sessionDir, limit: 4, page: true }))
     .toMatchObject({ items: [{ text: "Before steer" }, { kind: "user" }, { thinking: true }, { text: "Host reply" }] });

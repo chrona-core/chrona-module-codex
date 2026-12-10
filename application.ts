@@ -92,7 +92,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
           const store = openTranscriptStore(sessionDir, [], "codex-transcript.sqlite");
           try { store.append(id, ++sequence, event.item); } finally { store.close(); }
         }
-      }, launchId => operations.markLaunched(id, launchId));
+      }, launchId => operations.markLaunched(id, launchId), undefined, (value, signal) => bridge.question(callbacks, value, signal, diagnostic));
     });
     entry.done = entry.session.then(async session => {
       if (session) await settle(id, await session.done, callbacks);

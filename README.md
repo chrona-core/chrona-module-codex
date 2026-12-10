@@ -1,6 +1,6 @@
 # Chrona Local Codex Provider
 
-The standalone `codex` module uses `codex app-server` on the Chrona host for streamed replies to text and image prompts, model and reasoning effort selection, thread resumption, turn steering, and interruption. Local execution uses a read-only sandbox. Chrona tools, approval prompts, and restricted delegation are currently unavailable.
+The standalone `codex` module uses `codex app-server` on the Chrona host for streamed replies to text and image prompts, model and reasoning effort selection, thread resumption, turn steering, and interruption. Local execution uses a workspace-write sandbox. Codex approval requests and ordinary user input appear in the Chrona Chat thread. Users can allow a request once, decline it, or stop the turn where supported. Additional permissions apply to the current turn. Chrona tools and restricted delegation are currently unavailable.
 
 1. Ensure the system user running Chrona can find `codex` on `PATH`, then run `codex login` as that user. The module uses the CLI's authentication. If the service cannot find `codex`, put the absolute executable path in the `codex-command` file in the module's data directory.
 2. Install and activate `dist/module/` through the Chrona app lifecycle. If the distribution bundles `modules/codex/`, you can also install it and select it as the default Provider in `chrona setup`.

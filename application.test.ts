@@ -227,12 +227,24 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-007] built module 
   await db.moduleVersion.create({ data: { moduleId: module.id, hash: release.hash, source: "external", manifest: release.manifest, status: "approved", intent: {}, report: {} } });
   const applicationData = join(platformDir, "data", module.id);
   await mkdir(applicationData, { recursive: true });
-  await writeFile(join(applicationData, "codex-command"), command);
+  const commandPath = join(applicationData, "codex-command");
+  const fifo = Bun.spawnSync(["mkfifo", commandPath]);
+  expect(fifo.exitCode, fifo.stderr.toString()).toBe(0);
   const supervisor = moduleSupervisor(ports);
   cleanup.defer(() => supervisor.stop());
   await supervisor.start();
+  // The FIFO keeps initialization paused while the kernel dispatches activation.
+  const announced = join(platformDir, "activated.json");
+  const announcement = async () => await Bun.file(announced).exists()
+    ? (await Bun.file(announced).json())[module.id] : undefined;
+  try {
+    await observe(announcement, Boolean);
+    await Bun.sleep(150);
+    expect(await announcement()).toMatchObject({ status: "unconfirmed" });
+  } finally { await writeFile(commandPath, command); }
   const catalog = await observe(() => listAgentProviders(ports, workspace.id, { id: "codex" }), result => result.items[0]?.available === true);
   expect(catalog.items[0]).toMatchObject({ id: "codex", moduleId: module.id, available: true });
+  expect(await observe(announcement, value => typeof value === "string")).toBe(release.hash);
   const binding = await selectAgentProvider(ports, workspace.id, "codex");
   expect(await callProviderEndpoint(ports, workspace.id, binding, "inspect", { query: "models", version: 1, args: {} }))
     .toMatchObject({ data: { defaultModel: "fixture" } });

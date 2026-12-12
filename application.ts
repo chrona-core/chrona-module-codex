@@ -1,15 +1,16 @@
+import { createOutput } from "@chrona/provider-kit/shell/output";
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir, hostname, platform } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { providerModelsV1 } from "@chrona/contracts/steward";
-import { createCodexDriver } from "../chrona-provider-kit/src/drivers/codex";
+import { createCodexDriver } from "@chrona/provider-kit/drivers/codex";
 import { createModelCache, createOperations, digestOf, openTranscriptStore, ProviderError, redact, runtimeBridge,
-  type AgentSession, type RemoteOutcome, type RuntimeCall } from "../chrona-provider-kit/src";
-import { createDirectoryBrowser } from "../chrona-provider-kit/src/transport/directories";
-import { describePreviewPath, fileReadArgs, readBoundedFile, streamPreviewFile } from "../chrona-provider-kit/src/transport/files";
-import { createPreviewBridge, previewRequest } from "../chrona-provider-kit/src/transport/preview-bridge";
-import { directoryArgs } from "../chrona-provider-kit/src/transport/remote-protocol";
+  type AgentSession, type RemoteOutcome, type RuntimeCall } from "@chrona/provider-kit";
+import { createDirectoryBrowser } from "@chrona/provider-kit/transport/directories";
+import { fileReadArgs, readBoundedFile } from "@chrona/provider-kit/transport/files";
+import { createPreviewBridge, readPreview } from "@chrona/provider-kit/transport/preview-bridge";
+import { directoryArgs } from "@chrona/provider-kit/transport/remote-protocol";
 import { endpoints, registration } from "./schema";
 
 const runOptions = z.strictObject({ model: z.string().min(1).max(500).optional(), thinking: z.string().max(64).optional() });
@@ -73,6 +74,8 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
     const entry: Active = { session: Promise.resolve(undefined), partial: "", sessionDir, done: Promise.resolve() };
     active.set(id, entry);
     let sequence = 0;
+    const output = callbacks ? createOutput(value => bridge.event(callbacks, { kind: "output", value }),
+      error => diagnostic("output_delivery_failed", error)) : undefined;
     entry.session = Promise.resolve().then(async () => {
       const error = !options.success ? "Invalid Codex model or thinking options"
         : model && options.data.model && model !== options.data.model ? "Codex model conflicts with the admitted model"
@@ -83,19 +86,25 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
       }
       if (operations.status(id).outcome) return undefined;
       return driver.startSession({ operationId: id, contextKey: digestOf(sessionDir), cwd, sessionId, deadline, prompt, systemPrompt,
-        images: request.images, model: model ?? options.data?.model, providerOptions: options.success && options.data.thinking ? { thinking: options.data.thinking } : undefined, tools: [] }, event => {
+        images: request.images, model: model ?? options.data?.model, providerOptions: options.success && options.data.thinking ? { thinking: options.data.thinking } : undefined,
+        tools: (request.tools ?? []).map(({ reference: _reference, ...tool }) => tool) }, event => {
         if (event.kind === "live_partial") {
           entry.partial = redact(event.text, [], 24_000);
           entry.thinking = event.thinking;
+          if (!event.thinking) output?.snapshot(event.text);
         }
         if (event.kind === "transcript_item") {
           const store = openTranscriptStore(sessionDir, [], "codex-transcript.sqlite");
           try { store.append(id, ++sequence, event.item); } finally { store.close(); }
         }
-      }, launchId => operations.markLaunched(id, launchId), undefined, (value, signal) => bridge.question(callbacks, value, signal, diagnostic));
+      }, launchId => operations.markLaunched(id, launchId), undefined, (value, signal) => bridge.question(callbacks, value, signal, diagnostic), bridge.turn(callbacks, request.tools));
     });
     entry.done = entry.session.then(async session => {
-      if (session) await settle(id, await session.done, callbacks);
+      if (session) {
+        const outcome = await session.done;
+        await output?.close();
+        await settle(id, outcome, callbacks);
+      }
     }).catch(async error => {
       diagnostic("operation_failed", error);
       if (operations.cancelPending(id, true)) {
@@ -115,7 +124,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
   }
   async function inspect(raw: unknown) {
     const { query, version, args, operationId } = endpoints.inspect.input.parse(raw);
-    if (version !== 1 || operationId) throw new ProviderError("invalid", "Unsupported Codex inspection");
+    if (operationId || version !== 1 && !(query === "preview" && version === 2)) throw new ProviderError("invalid", "Unsupported Codex inspection");
     switch (query) {
       case "environment":
         z.strictObject({}).parse(args);
@@ -127,17 +136,8 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
       }
       case "file":
         return { query, version, data: await readBoundedFile(directories, fileReadArgs.parse(args)) };
-      case "preview": {
-        const input = previewRequest.parse(args);
-        return { query, version, data: previews.offer(async signal => {
-          if (input.action === "content") {
-            if (!input.revision) throw new ProviderError("invalid", "File revision is required");
-            return streamPreviewFile(directories, input, input.revision, signal, input.range);
-          }
-          const entry = await describePreviewPath(directories, input);
-          return Response.json(input.action === "list" && entry.kind === "directory" ? await directories.list(entry.path, false, true) : entry);
-        }) };
-      }
+      case "preview":
+        return { query, version, data: await previews.inspect(version, args, (input, signal) => readPreview(directories, input, signal)) };
       case "models": {
         const { cursor } = z.strictObject({ cursor: z.string().min(1).max(600).optional() }).parse(args);
         return { query, version, data: await models.read("codex", cursor,
@@ -159,6 +159,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
         try { await abort(id); } catch (error) { diagnostic("shutdown_stop_failed", error); }
         await entry.done;
       }));
+      await driver.closeIdle();
       operations.close();
     },
     async handle(name: keyof typeof endpoints, raw: unknown) {

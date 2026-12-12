@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "chrona": {
+      "command": "node",
+      "args": [
+        "./bridge.mjs",
+        "mcp"
+      ],
+      "cwd": ".",
+      "default_tools_approval_mode": "approve",
+      "env_vars": [
+        "CHRONA_NATIVE_BRIDGE_URL",
+        "CHRONA_NATIVE_BRIDGE_TOKEN"
+      ]
+    }
+  }
+}

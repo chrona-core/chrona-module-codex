@@ -1,27 +1,60 @@
 {
   "schema": 1,
   "source": [
+    "LICENSE",
+    "README.md",
+    "application.ts",
+    "build.ts",
+    "bun.lock",
+    "docs/behavior-spec.md",
     "index.ts",
+    "material-test.ts",
     "meta.json",
     "module.json",
-    "test-entry.ts"
+    "package.json",
+    "runtime.ts",
+    "schema.ts",
+    "test-entry.ts",
+    "tsconfig.json"
   ],
   "artifacts": [
     {
       "path": "material-test.js",
-      "sha256": "ecaabb207865e7d6aaa4b496ab81e8e0bfaf6a5f69eb37efdbc1557fd52a4ec3"
+      "sha256": "a0a43a457d4b5669957a1adcb1fa4839b4c9f2c7daeb8255bca51d66e519e96e"
+    },
+    {
+      "path": "native-plugin/.agents/plugins/marketplace.json",
+      "sha256": "1237e9d75d6e7b394ab86eb21b24dae7d779aca51d0f081185bef3bb4a1669ef"
+    },
+    {
+      "path": "native-plugin/chrona-turn/.codex-plugin/plugin.json",
+      "sha256": "118ec142f65abcd717616f561ecbfb179e0fcfe92a657278556faffa9034956d"
+    },
+    {
+      "path": "native-plugin/chrona-turn/.mcp.json",
+      "sha256": "9e341fe524e96a708253d6ee347b382f00a8b9e314562d062f000387bde68243"
+    },
+    {
+      "path": "native-plugin/chrona-turn/bridge.mjs",
+      "sha256": "01efc05c2cc88b8f5e6815008eb8299143c6ca361530f5b76684fee97409eae6"
+    },
+    {
+      "path": "native-plugin/chrona-turn/hooks/hooks.json",
+      "sha256": "467cb4f119c88a8fd2eb695dd8855bb0932b7e912d64326f2bb3cf4ae27f6b3c"
     },
     {
       "path": "runtime.js",
-      "sha256": "c963ed06aa245b1c2c86f71dffab5fc90500240c58c7af46139eab1fb0815897"
+      "sha256": "2a533710636ff8413e1545f41dc337ceb6220db1968992e59accdfa702cdf900"
     },
     {
       "path": "THIRD-PARTY-NOTICES.txt",
-      "sha256": "32434046d4b6e10cb66a5f32413d51dd0cd6dc1b01eedef8693e47ad7a90c94e"
+      "sha256": "8f7b38011014052e492f8e2040c121e72df58d570f314b6f9674cbc056def906"
     }
   ],
   "build": {
-    "commands": [],
+    "commands": [
+      "bun run build --release"
+    ],
     "toolchain": "Bun 1.4.4",
     "target": "bun"
   }

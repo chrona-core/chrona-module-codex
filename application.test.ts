@@ -26,8 +26,10 @@ const threadId = "00000000-0000-4000-8000-000000000001";
 const fixture = `#!${process.execPath}
 import { createInterface } from 'node:readline';
 import { appendFileSync, existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 if (process.env.CHRONA_IPC_TOKEN || process.argv[2] !== 'app-server') process.exit(9);
-const threadId = ${JSON.stringify(threadId)}, turnId = 'turn', itemId = 'item';
+const threadId = ${JSON.stringify(threadId)}, itemId = 'item';
+let turnId;
 let resumed = false;
 let approval = 0;
 const permissions = { network: { enabled: true } };
@@ -46,21 +48,36 @@ const requestApproval = () => {
   const [method, params] = approvals[approval];
   send({ id: 'approval-' + approval, method, params: { ...params, threadId, turnId, itemId: 'approval-item', startedAtMs: Date.now() } });
 };
-let interactive = false;
+let interactive = false, ignoresInterrupt = false, awaitingUnload = false;
 for await (const line of createInterface({ input: process.stdin })) {
   const { method, params, id, result, error } = JSON.parse(line);
   if (method === 'initialize') { interactive = params.capabilities?.experimentalApi === true; reply(id, {}); }
   else if (method === 'account/read') reply(id, { requiresOpenaiAuth: true, account: existsSync('logged-in') ? { type: 'fixture-account' } : null });
+  else if (method === 'hooks/list') reply(id, { data: [{ hooks: [{ pluginId: 'chrona-turn@chrona-local', eventName: 'userPromptSubmit', enabled: true,
+    trustStatus: 'trusted', command: 'node "fixture/chrona-turn/1.0.0/bridge.mjs" codex' }] }] });
+  else if (method === 'mcpServerStatus/list') reply(id, { data: [{ pluginId: 'chrona-turn@chrona-local', name: 'chrona', tools: {} }] });
+  else if (method === 'config/mcpServer/reload') reply(id, {});
+  else if (method === 'thread/unsubscribe') {
+    if (params.threadId !== threadId) process.exit(20);
+    reply(id, { status: 'unsubscribed' });
+    awaitingUnload = true;
+    notify('thread/closed', { threadId: 'other-thread' });
+    setTimeout(() => { awaitingUnload = false; notify('thread/closed', {}); }, 30);
+  }
   else if (method === 'model/list') reply(id, { nextCursor: null, data: [{ model: 'fixture', displayName: 'Fixture', isDefault: true,
     hidden: false, defaultReasoningEffort: 'low', supportedReasoningEfforts: [{ reasoningEffort: 'low' }] }] });
   else if (method === 'thread/start' || method === 'thread/resume') {
     if (params.cwd !== process.cwd() || params.sandbox !== 'workspace-write' || params.approvalPolicy !== 'on-request' || params.approvalsReviewer !== 'user' || !interactive || params.model !== 'fixture') process.exit(10);
     resumed = method === 'thread/resume';
-    if (resumed && params.threadId !== threadId) process.exit(11);
-    reply(id, { thread: { id: threadId } });
+    if (resumed && (awaitingUnload || params.threadId !== threadId)) process.exit(11);
+    if (resumed && existsSync('native-session-missing')) send({ id, error: { code: -32602 } });
+    else reply(id, { thread: { id: threadId } });
   } else if (method === 'turn/start') {
     if (params.effort !== 'low') process.exit(12);
+    ignoresInterrupt = params.input[0].text === 'Ignore interrupt';
     if (params.input[0].text === 'Start fixture' && (params.input[1]?.type !== 'image' || params.input[1].url !== 'data:image/png;base64,Zml4dHVyZQ==')) process.exit(16);
+    if (turnId) notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+    turnId = randomUUID();
     const turn = { id: turnId, status: 'inProgress' };
     appendFileSync('codex-turn-pids', JSON.stringify({ pid: process.pid, guardian: process.ppid }) + '\\n');
     notify('turn/started', { turn });
@@ -91,7 +108,7 @@ for await (const line of createInterface({ input: process.stdin })) {
   } else if (method === 'turn/interrupt') {
     if (params.turnId !== turnId) process.exit(14);
     reply(id, {});
-    notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
+    if (!ignoresInterrupt) notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
   }
 }
 `;
@@ -137,10 +154,10 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   expect(endpoints.settings.output.parse(await app.handle("settings", {}))).toMatchObject({ banners: [{ tone: "success" }] });
   expect(await app.handle("inspect", { query: "environment", version: 1 })).toMatchObject({ data: { locality: "local", hostId: "local" } });
   expect(await app.handle("inspect", { query: "models", version: 1 })).toMatchObject({ data: { defaultModel: "fixture" } });
-  const start = async (sessionId: string | null, dir = sessionDir, deadline: string | null = null) => {
+  const start = async (sessionId: string | null, dir = sessionDir, deadline: string | null = null, prompt = "Start fixture") => {
     const operationId = randomUUID();
     const request = { operationId, runId: operationId, callbacks: randomUUID(), cwd: root, sessionDir: dir, sessionId, lane: "foreground", resources: "configured",
-      deadline, model: "fixture", providerOptions: { thinking: "low" }, images: [{ mime: "image/png", base64: "Zml4dHVyZQ==" }], prompt: "Start fixture", systemPrompt: "" };
+      deadline, model: "fixture", providerOptions: { thinking: "low" }, images: [{ mime: "image/png", base64: "Zml4dHVyZQ==" }], prompt, systemPrompt: "" };
     expect(await app.handle("start", request)).toEqual({ operationId });
     expect(await app.handle("start", request)).toEqual({ operationId });
     await expect(app.handle("start", { ...request, prompt: "different" })).rejects.toThrow("digest changed");
@@ -157,6 +174,8 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   expect((await settled(first)).outcome).toEqual({ outcome: "finished", sessionId: threadId, error: null });
   expect(() => process.kill(firstProcess.pid, 0)).toThrow();
   expect(events).toContainEqual(expect.objectContaining({ kind: "settled", operationId: first }));
+  const firstSettlement = events.findIndex(event => runtimeEventSchema.parse(event).kind === "settled");
+  expect(events.slice(0, firstSettlement)).toContainEqual({ kind: "output", value: { sequence: 1, from: 0, text: "Started\n\n" } });
   expect(await app.handle("release", { operationId: first })).toEqual({ released: true });
 
   await app.stop();
@@ -172,8 +191,13 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   expect(await observe(() => transcript(second), items => !!items[0]?.partial)).toMatchObject([{ text: "Resumed" }]);
   const secondProcess = await lastTurn();
   expect(await app.handle("abort", { operationId: second })).toEqual({ requested: true });
-  expect((await settled(second)).outcome).toEqual({ outcome: "failed", sessionId: threadId, error: "Codex turn interrupted" });
-  expect(() => process.kill(secondProcess.pid, 0)).toThrow();
+  expect((await settled(second)).outcome).toEqual({ outcome: "failed", sessionId: threadId, error: "Codex turn interrupted", stopEvidence: "turn_cancelled" });
+  expect(() => process.kill(secondProcess.pid, 0)).not.toThrow();
+  const continued = await start(threadId);
+  await observe(() => transcript(continued), items => !!items[0]?.partial);
+  expect((await lastTurn()).pid).toBe(secondProcess.pid);
+  await app.handle("inject", { operationId: continued, message: "After cancel" });
+  expect((await settled(continued)).outcome?.outcome).toBe("finished");
 
   const other = join(root, "unrelated");
   await mkdir(other);
@@ -181,7 +205,7 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   const timed = await start(threadId, sessionDir, new Date(Date.now() + 750).toISOString());
   expect((await settled(timed)).outcome).toMatchObject({ outcome: "timed_out" });
 
-  const unknown = await start(threadId);
+  const unknown = await start(threadId, sessionDir, null, "Ignore interrupt");
   await observe(() => transcript(unknown), items => !!items[0]?.partial);
   const lost = await lastTurn();
   process.kill(lost.guardian, "SIGKILL");
@@ -196,6 +220,8 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [
   app = await open();
   expect((await status(unknown)).outcome).toBeNull();
   await expect(app.handle("release", { operationId: unknown })).rejects.toMatchObject({ code: "conflict" });
+  await writeFile(join(root, "native-session-missing"), "");
+  expect((await settled(await start(threadId))).outcome).toMatchObject({ outcome: "failed", error: expect.stringContaining("Start a new conversation") });
   if (process.platform === "darwin") expect(await readdir(join(data, "receipts"))).toEqual([]);
 }, 20_000);
 

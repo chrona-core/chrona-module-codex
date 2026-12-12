@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { agentInspectOutput, agentProviderRegisterInput, providerInspectInput, runtimeHealthSchema,
   runtimeStartSchema, runtimeTranscriptManifestSchema, runtimeTranscriptSchema } from "@chrona/contracts/steward";
-import { injectInput, operationId, remoteStatus } from "../chrona-provider-kit/src/transport/remote-protocol";
+import { injectInput, operationId, remoteStatus } from "@chrona/provider-kit/transport/remote-protocol";
 
 const operation = z.strictObject({ operationId });
 const reply = <Key extends string>(key: Key) => z.strictObject({ [key]: z.literal(true) } as Record<Key, z.ZodLiteral<true>>);
@@ -28,6 +28,7 @@ export const endpoints = {
 export const registration = agentProviderRegisterInput.parse({ id: "codex", name: "Codex", protocolVersion: 1,
   capabilities: { conversation: true, completion: false, native: false, images: true, interactions: true, resume: true, liveTranscript: true },
   endpoints: { health: "health", start: "start", status: "status", inject: "inject", abort: "abort", release: "release", transcript: "transcript", inspect: "inspect" },
-  inspections: ["models", "environment", "directories", "file", "preview"].map(query => ({ query, version: 1, scope: "provider" })),
+  inspections: [...["models", "environment", "directories", "file", "preview"].map(query => ({ query, version: 1, scope: "provider" })),
+    { query: "preview", version: 2, scope: "provider" }],
   configuration: { tool: "settings" },
 });

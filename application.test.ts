@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { access, cp, mkdir, mkdtemp, readFile, realpath, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { agentProviderRegisterInput, runtimeEventSchema } from "@chrona/contracts/steward";
+import { agentProviderRegisterInput, runtimeEventSchema } from "@chrona-org/provider-kit/contracts";
 import { buildProcessHelper } from "../Chrona/packages/process/scripts/build-helper";
 import { createApplication } from "./application";
 import { endpoints } from "./schema";

@@ -7,7 +7,7 @@ The standalone `codex` module uses `codex app-server` on the Chrona host for str
 3. Make Node.js available to the same service profile. For a manually managed service, run `codex plugin marketplace add /absolute/path/to/native-plugin` and install and enable `chrona-turn@chrona-local` version `1.0.0` in `/plugins`. For a Nix-managed service, declare the plugin install and loading path in the service's Nix configuration. Review and trust the plugin's `UserPromptSubmit` hook in `/hooks`. Chrona checks the installed plugin, hook trust, and per-turn tool catalog when starting or resuming a conversation.
 4. Confirm Codex is ready in Web's Provider settings, then select **Codex** in a new Chat conversation.
 
-Builds resolve the locked `@chrona` and `@chrona-org` packages through an npm-compatible registry. Type checking uses the Chrona SDK declarations under `.chrona/chrona/`, which Author provides in exported workspaces. Codex processes use the guardian supplied by the Chrona host. On Linux, the module can read the guardian's durable stop receipts after its process restarts.
+Builds resolve the locked `@chrona-org` packages through an npm-compatible registry. Type checking uses the Chrona SDK declarations under `.chrona/chrona/`, which Author provides in exported workspaces. Codex processes use the guardian supplied by the Chrona host. On Linux, the module can read the guardian's durable stop receipts after its process restarts.
 
 ```sh
 bun install --frozen-lockfile

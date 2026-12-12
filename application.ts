@@ -1,16 +1,16 @@
-import { createOutput } from "@chrona/provider-kit/shell/output";
+import { createOutput } from "@chrona-org/provider-kit/shell/output";
 import { mkdir, realpath } from "node:fs/promises";
 import { homedir, hostname, platform } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { providerModelsV1 } from "@chrona/contracts/steward";
-import { createCodexDriver } from "@chrona/provider-kit/drivers/codex";
+import { providerModelsV1 } from "@chrona-org/provider-kit/contracts";
+import { createCodexDriver } from "@chrona-org/provider-kit/drivers/codex";
 import { createModelCache, createOperations, digestOf, openTranscriptStore, ProviderError, redact, runtimeBridge,
-  type AgentSession, type RemoteOutcome, type RuntimeCall } from "@chrona/provider-kit";
-import { createDirectoryBrowser } from "@chrona/provider-kit/transport/directories";
-import { fileReadArgs, readBoundedFile } from "@chrona/provider-kit/transport/files";
-import { createPreviewBridge, readPreview } from "@chrona/provider-kit/transport/preview-bridge";
-import { directoryArgs } from "@chrona/provider-kit/transport/remote-protocol";
+  type AgentSession, type RemoteOutcome, type RuntimeCall } from "@chrona-org/provider-kit";
+import { createDirectoryBrowser } from "@chrona-org/provider-kit/transport/directories";
+import { fileReadArgs, readBoundedFile } from "@chrona-org/provider-kit/transport/files";
+import { createPreviewBridge, readPreview } from "@chrona-org/provider-kit/transport/preview-bridge";
+import { directoryArgs } from "@chrona-org/provider-kit/transport/remote-protocol";
 import { endpoints, registration } from "./schema";
 
 const runOptions = z.strictObject({ model: z.string().min(1).max(500).optional(), thinking: z.string().max(64).optional() });

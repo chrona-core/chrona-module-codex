@@ -74,8 +74,8 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
     const entry: Active = { session: Promise.resolve(undefined), partial: "", sessionDir, done: Promise.resolve() };
     active.set(id, entry);
     let sequence = 0;
-    const output = callbacks ? createOutput(value => bridge.event(callbacks, { kind: "output", value }),
-      error => diagnostic("output_delivery_failed", error)) : undefined;
+    const output = createOutput(value => bridge.event(callbacks, { kind: "output", value }),
+      error => diagnostic("output_delivery_failed", error));
     entry.session = Promise.resolve().then(async () => {
       const error = !options.success ? "Invalid Codex model or thinking options"
         : model && options.data.model && model !== options.data.model ? "Codex model conflicts with the admitted model"
@@ -91,7 +91,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
         if (event.kind === "live_partial") {
           entry.partial = redact(event.text, [], 24_000);
           entry.thinking = event.thinking;
-          if (!event.thinking) output?.snapshot(event.text);
+          if (!event.thinking) output.snapshot(event.text);
         }
         if (event.kind === "transcript_item") {
           const store = openTranscriptStore(sessionDir, [], "codex-transcript.sqlite");
@@ -102,7 +102,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
     entry.done = entry.session.then(async session => {
       if (session) {
         const outcome = await session.done;
-        await output?.close();
+        await output.close();
         await settle(id, outcome, callbacks);
       }
     }).catch(async error => {

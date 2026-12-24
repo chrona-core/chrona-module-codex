@@ -1,27 +1,34 @@
-{
-  "schema": 1,
-  "source": [
-    "LICENSE",
-    "README.md",
-    "application.ts",
-    "build.ts",
-    "bun.lock",
-    "docs/behavior-spec.md",
-    "index.ts",
-    "material-test.ts",
-    "meta.json",
-    "module.json",
-    "package.json",
-    "runtime.ts",
-    "schema.ts",
-    "test-entry.ts",
-    "tsconfig.json"
-  ],
-  "artifacts": [
+export const buildConfig = {
+  "steps": [
     {
-      "path": "material-test.js",
-      "sha256": "a0a43a457d4b5669957a1adcb1fa4839b4c9f2c7daeb8255bca51d66e519e96e"
+      "type": "bun",
+      "target": "linux-x64",
+      "toolchain": "1.4.5",
+      "entry": "runtime.ts",
+      "inputs": [
+        "application.ts",
+        "bun.lock",
+        "package.json",
+        "runtime.ts",
+        "schema.ts"
+      ],
+      "outputs": ["index.ts"]
     },
+    {
+      "type": "bun",
+      "target": "linux-x64",
+      "toolchain": "1.4.5",
+      "entry": "material-test.ts",
+      "inputs": [
+        "bun.lock",
+        "material-test.ts",
+        "package.json",
+        "schema.ts"
+      ],
+      "outputs": ["test-entry.ts"]
+    }
+  ],
+  "assets": [
     {
       "path": "native-plugin/.agents/plugins/marketplace.json",
       "sha256": "1237e9d75d6e7b394ab86eb21b24dae7d779aca51d0f081185bef3bb4a1669ef"
@@ -43,19 +50,8 @@
       "sha256": "467cb4f119c88a8fd2eb695dd8855bb0932b7e912d64326f2bb3cf4ae27f6b3c"
     },
     {
-      "path": "runtime.js",
-      "sha256": "2a533710636ff8413e1545f41dc337ceb6220db1968992e59accdfa702cdf900"
-    },
-    {
       "path": "THIRD-PARTY-NOTICES.txt",
       "sha256": "8f7b38011014052e492f8e2040c121e72df58d570f314b6f9674cbc056def906"
     }
-  ],
-  "build": {
-    "commands": [
-      "bun run build --release"
-    ],
-    "toolchain": "Bun 1.4.4",
-    "target": "bun"
-  }
-}
+  ]
+};

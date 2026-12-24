@@ -7,7 +7,9 @@ import { agentProviderRegisterInput, runtimeEventSchema } from "@chrona-org/prov
 import { buildProcessHelper } from "../Chrona/packages/process/scripts/build-helper";
 import { createApplication } from "./application";
 import { endpoints } from "./schema";
-import { buildModule } from "./build";
+import { moduleContext } from "../Chrona/packages/kernel/src/modules/module-context";
+import { buildGeneration } from "../Chrona/packages/kernel/src/modules/generation-store";
+import { activateGeneration } from "../Chrona/packages/kernel/src/modules/module-generation";
 import { createScriptSandbox } from "../Chrona/packages/host/src/runtime/script-sandbox";
 import { testDb } from "../Chrona/packages/kernel/src/__testing__/test-db";
 import { listAgentProviders, callProviderEndpoint, selectAgentProvider } from "../Chrona/packages/kernel/src/agent/agent-provider";
@@ -229,12 +231,11 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-007] built module 
   await using cleanup = new AsyncDisposableStack();
   const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-host-")));
   cleanup.defer(() => rm(root, { recursive: true, force: true }));
-  const dataDir = join(root, "data"), resources = join(root, "releases"), material = join(resources, "codex");
+  const dataDir = join(root, "data"), resources = resolve(import.meta.dir, "../release"), material = join(resources, "codex");
   const helper = await testGuardian(root);
   const command = join(root, "codex");
   await writeFile(command, fixture.replace("existsSync('logged-in')", "true"), { mode: 0o700 });
   await mkdir(dataDir);
-  await buildModule(material);
   const db = testDb({ injectedAgent: false });
   const database = (await db.$queryRawUnsafe<{ name: string; file: string }[]>("PRAGMA database_list")).find(item => item.name === "main")!.file;
   cleanup.defer(async () => { await db.$disconnect(); await rm(dirname(database), { recursive: true, force: true }); });
@@ -249,35 +250,28 @@ test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-007] built module 
   const platformDir = join(dataDir, "platform");
   await storeVersionMaterial(platformDir, await snapshotModuleMaterial(resources, "codex", { verifyTree: true }));
   await cp(material, join(platformDir, "store", release.hash), { recursive: true });
-  const module = await db.module.create({ data: { workspaceId: workspace.id, name: "codex", status: "active", activeHash: release.hash } });
+  const module = await db.module.create({ data: { workspaceId: workspace.id, name: "codex", status: "paused", dataSchema: release.manifest.data.schema } });
   await db.moduleVersion.create({ data: { moduleId: module.id, hash: release.hash, source: "external", manifest: release.manifest, status: "approved", intent: {}, report: {} } });
-  const applicationData = join(platformDir, "data", module.id);
-  await mkdir(applicationData, { recursive: true });
-  const commandPath = join(applicationData, "codex-command");
-  const fifo = Bun.spawnSync(["mkfifo", commandPath]);
-  expect(fifo.exitCode, fifo.stderr.toString()).toBe(0);
+  const context = moduleContext(ports, workspace.id);
+  const modules = { codex: { settings: { command } } };
+  const target = await buildGeneration(context, { sources: {
+    "chrona.config.ts": "export const systemConfig = " + JSON.stringify({ modules }) + ";",
+  } }, { codex: release.hash });
+  await activateGeneration(context, target.id);
   const supervisor = moduleSupervisor(ports);
   cleanup.defer(() => supervisor.stop());
   await supervisor.start();
-  // The FIFO keeps initialization paused while the kernel dispatches activation.
-  const announced = join(platformDir, "activated.json");
-  const announcement = async () => await Bun.file(announced).exists()
-    ? (await Bun.file(announced).json())[module.id] : undefined;
-  try {
-    await observe(announcement, Boolean);
-    await Bun.sleep(150);
-    expect(await announcement()).toMatchObject({ status: "unconfirmed" });
-  } finally { await writeFile(commandPath, command); }
   const catalog = await observe(() => listAgentProviders(ports, workspace.id, { id: "codex" }), result => result.items[0]?.available === true);
   expect(catalog.items[0]).toMatchObject({ id: "codex", moduleId: module.id, available: true });
-  expect(await observe(announcement, value => typeof value === "string")).toBe(release.hash);
+  expect(supervisor.registration(module.id, release.hash).state).toBe("ready");
   const binding = await selectAgentProvider(ports, workspace.id, "codex");
   expect(await callProviderEndpoint(ports, workspace.id, binding, "inspect", { query: "models", version: 1, args: {} }))
     .toMatchObject({ data: { defaultModel: "fixture" } });
 
   const token = randomUUID(), deadline = new Date(Date.now() + 10_000), sessionDir = join(root, "sessions");
+  const owner = await db.agentContext.create({ data: { workspaceId: workspace.id, ownerId: "owner", moduleId: module.id, hash: release.hash } });
   const run = await db.run.create({ data: { id: randomUUID(), workspaceId: workspace.id, lane: "foreground", trigger: "message",
-    status: "running", provider: "codex", tokenHash: createHash("sha256").update(token).digest("hex"), cwd: root, prompt: "Fixture",
+    status: "running", sessionId: owner.id, provider: "codex", tokenHash: createHash("sha256").update(token).digest("hex"), cwd: root, prompt: "Fixture",
     deadlineAt: deadline, leaseUntil: deadline } });
   await db.agentRunProvider.create({ data: { runId: run.id, providerId: binding.providerId, moduleId: binding.moduleId, hash: binding.hash,
     revision: binding.revision, declaration: binding.declaration as Prisma.InputJsonValue, providerOptions: { thinking: "low" }, kind: "conversation" } });

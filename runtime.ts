@@ -1,21 +1,20 @@
-import { readFile } from "node:fs/promises";
-import { isAbsolute, join } from "node:path";
+import { isAbsolute } from "node:path";
 import { chrona, ModelError, on, onDisconnect, type CallTarget } from "chrona";
+import { storage } from "chrona/storage";
 import { mountProviderRuntime } from "@chrona-org/provider-kit";
 import { createApplication } from "./application";
 import { endpoints } from "./schema";
 
-// The SDK connection can receive activation before the runtime has finished reading its settings.
-const activation = Promise.withResolvers<() => Promise<Record<string, never>>>();
-on("activated", async () => (await activation.promise)());
-
-const configured = await readFile(join(chrona.paths.data, "codex-command"), "utf8").then(value => value.trim(), error => {
-  if (error.code === "ENOENT") return undefined;
-  throw error;
-});
-if (configured !== undefined && !isAbsolute(configured)) throw new Error("codex-command must contain an absolute executable path");
-const app = await createApplication(chrona.paths.data, (target, args) => chrona.call(target as CallTarget, args), { command: configured });
-mountProviderRuntime({
-  sdk: { chrona, ModelError, onActivated: activation.resolve, onTool: handler => on("tool", handler), onDisconnect },
-  component: "codex", endpoints, app,
+let register: (() => Promise<Record<string, never>>) | undefined;
+on("register", async ({ params }) => {
+  if (register) return register();
+  const command = String(params.command || "").trim();
+  if (command && !isAbsolute(command)) throw new ModelError("invalid", "Expected an absolute codex path");
+  const app = await createApplication(storage.resource("provider", "tree"),
+    (target, args) => chrona.call(target as CallTarget, args), { command: command || undefined });
+  mountProviderRuntime({
+    sdk: { chrona, ModelError, onActivated(handler) { register = handler; }, onTool: handler => on("tool", handler), onDisconnect },
+    component: "codex", endpoints, app,
+  });
+  return register!();
 });

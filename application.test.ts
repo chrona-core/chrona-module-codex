@@ -130,6 +130,27 @@ async function observe<T>(read: () => Promise<T>, ready: (value: T) => boolean) 
   throw new Error("Codex state did not become observable");
 }
 
+test("[CODEX-001] [KERNEL-208] Codex propagates registration failures and waits for the next register event", async () => {
+  await using cleanup = new AsyncDisposableStack();
+  const root = await mkdtemp(join(tmpdir(), "chrona-codex-register-"));
+  cleanup.defer(() => rm(root, { recursive: true, force: true }));
+  const failure = new Error("registration unavailable");
+  const registrations: string[] = [];
+  const app = await createApplication(root, async (target, args) => {
+    expect(target).toBe("agent.register");
+    registrations.push(agentProviderRegisterInput.parse(args).id);
+    if (registrations.length === 1) throw failure;
+    return {};
+  }, { command: "", home: root });
+  cleanup.defer(() => app.stop());
+  await expect(app.activate()).rejects.toBe(failure);
+  await app.refresh();
+  expect(await app.handle("health", {})).toMatchObject({ available: false });
+  expect(registrations).toEqual(["codex"]);
+  await app.activate();
+  expect(registrations).toEqual(["codex", "codex"]);
+});
+
 test.skipIf(process.platform === "win32")("[CODEX-001] [CODEX-002] [CODEX-003] [CODEX-005] local Codex reports authentication, persists history, and confirms an interrupted turn", async () => {
   await using cleanup = new AsyncDisposableStack();
   const root = await realpath(await mkdtemp(join(tmpdir(), "chrona-codex-local-")));

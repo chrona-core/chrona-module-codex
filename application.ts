@@ -32,12 +32,7 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
   const active = new Map<string, Active>();
   let auth: { until: number; result: Promise<string | null> } | undefined;
   let closing = false;
-  let registered = false;
 
-  async function register() {
-    await call("agent.register", registration);
-    registered = true;
-  }
   async function health(force = false) {
     if (!command) return healthState("找不到 Codex CLI。请在 Chrona 主机安装 Codex 并重启该模块。");
     const state = await driver.health();
@@ -148,9 +143,9 @@ export async function createApplication(data: string, call: RuntimeCall, { comma
   }
 
   return {
-    async activate() { registered = false; await register(); },
+    async activate() { await call("agent.register", registration); },
     resume() { /* The kernel reads the original operation status after restart. */ },
-    async refresh() { if (!registered) await register(); },
+    async refresh() { /* Provider Kit requires this hook. Only the kernel retries registration. */ },
     async stop() {
       closing = true;
       previews.stop();
